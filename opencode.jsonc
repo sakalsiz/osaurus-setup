@@ -1,0 +1,94 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // NOTE: `limit.context` / `limit.output` are OpenCode-side metadata used for
+  // token budgeting and auto-compaction. They do NOT change what Osaurus serves.
+  // Launch Osaurus with a matching context (e.g. --ctx 65536) or requests will
+  // be truncated/rejected server-side.
+  // Default model: optiq-4bit 35B — the only installed Qwen that BOTH fits in
+  // RAM (~18 GB → stays resident → no tool-prefill deadlock) AND is a3b MoE
+  // (fast). The mxfp8 35B (37.6 GB) deadlocks under memory pressure; the 27B
+  // mxfp4 (4-bit) "!!!!"-looped. (optiq-4bit still pending loop-validation.)
+  "model": "osaurus/qwen3.6-35b-a3b-optiq-4bit",
+  // Lower-entropy sampling for agentic/tool use: fewer degenerate draws =
+  // far lower chance of the non-terminating "runaway" generation. Applied to
+  // the interactive agents (build = default TUI agent, plan = plan mode).
+  "agent": {
+    "build": { "temperature": 0.2, "top_p": 0.9 },
+    "plan": { "temperature": 0.2, "top_p": 0.9 }
+  },
+  "provider": {
+    "osaurus": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Osaurus",
+      "options": {
+        "baseURL": "http://127.0.0.1:1337/v1",
+        // A rare (~5-10%) generation enters a stuck disk-bound state in Osaurus
+        // (no tokens, stream stays open). These convert that infinite freeze
+        // into a bounded error you can resend (resend succeeds ~95%):
+        "timeout": 120000,        // full-request backstop (legit turns are <20s)
+        "headerTimeout": 60000,   // wait for first response header (big prefills)
+        "chunkTimeout": 25000     // abort if no SSE chunk for 25s
+      },
+      // Synced to actually-installed local models (osaurus /v1/models).
+      // Shared settings rationale: context 32768 (keeps KV small so the model
+      // stays resident, avoiding the swap/paging tool-prefill deadlock);
+      // output/max_tokens 2048 (bounds runaway generations); temperature 0.2
+      // set in `options` because OpenCode drops agent-level temperature for
+      // this provider (verified temp=None on the wire); tool_call advertises
+      // function-calling to OpenCode.
+      "models": {
+        // === Coder / agentic (Qwen — real tool callers) ===
+        // DEFAULT. 4-bit optiq quant of the 35B-a3b: fits resident (~18 GB),
+        // MoE so fast, Qwen tool-calling. Best fit for OpenCode here.
+        "qwen3.6-35b-a3b-optiq-4bit": {
+          "name": "Qwen3.6 35B A3B optiq-4bit (fits + fast — default)",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        },
+        // 8-bit DENSE 27B (~27 GB). No loop risk (8-bit), strong coder, but:
+        // dense (no a3b) so SLOWER per token than the optiq MoE, and 27 GB is
+        // heavier than optiq's 18 GB (less headroom — watch swap on long
+        // sessions). Good "max-quality-that-still-fits" alternative to optiq.
+        "qwen3.6-27b-mxfp8-mtp": {
+          "name": "Qwen3.6 27B MXFP8 (8-bit dense — strong but slower)",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        },
+        // Best raw quality, but 37.6 GB → won't stay resident on 64 GB; tool
+        // prefills deadlock under memory pressure. Usable only right after a
+        // reboot, degrades as swap fills. Avoid for sustained agentic sessions.
+        "qwen3.6-35b-a3b-mxfp8-mtp": {
+          "name": "Qwen3.6 35B A3B MXFP8 (top quality — too big, deadlocks)",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        },
+        // === General / fallback (weak at agentic tool use) ===
+        // Reliable + fits, but does NOT proactively call tools (asks the user
+        // for info instead) — poor as an autonomous coding agent.
+        "lfm2-24b-a2b-mlx-8bit": {
+          "name": "LFM2 24B A2B 8bit (general, weak tool use)",
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        },
+        // Small, fast, reliable; weak coder.
+        "lfm2.5-8b-a1b-mxfp8": {
+          "name": "LFM2.5 8B A1B (small, reliable)",
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        },
+        // Vision/general, not a coder.
+        "gemma-4-26b-a4b-it-mxfp4": {
+          "name": "Gemma 4 26B A4B (vision/general, not a coder)",
+          "limit": { "context": 32768, "output": 2048 },
+          "options": { "max_tokens": 2048, "temperature": 0.2 }
+        }
+        // Installed but intentionally omitted (not chat models):
+        //   "foundation"      — Osaurus utility/routing model
+        //   "potion-base-4m"  — static text-embedding model
+      }
+    }
+  }
+}
